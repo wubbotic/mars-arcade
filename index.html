@@ -1,0 +1,830 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mars Core: Maximum Fidelity Engine</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #050208;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            overflow: hidden;
+            user-select: none;
+        }
+        canvas {
+            border: 4px solid #4a2711;
+            box-shadow: 0 0 60px rgba(230, 126, 34, 0.5);
+            background-color: #0a030c;
+            cursor: crosshair;
+        }
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="800" height="450"></canvas>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+// --- GAME CONFIG & CONSTANTS ---
+const GRAVITY = 0.18;
+const JUMP_FORCE = -7.5;
+const WORLD_WIDTH = 6000; 
+const GROUND_BASE_Y = 390; 
+
+// --- WEAPONS CONFIG MATRIX ---
+const WEAPONS = {
+    PISTOL: { name: "SERVICE PISTOL", color: "#f1c40f", damage: 1, speed: 12, width: 9, height: 4, cooldown: 180, ammoType: "blasterAmmo", fxType: "slug" },
+    PLASMA: { name: "PLASMA RIFLE", color: "#00ffff", damage: 4, speed: 14, width: 14, height: 6, cooldown: 250, ammoType: "plasmaAmmo", fxType: "disc" },
+    LCH9000: { name: "LCH-9000 CHAINGUN", color: "#e74c3c", damage: 5, speed: 16, width: 16, height: 5, cooldown: 110, ammoType: "chaingunAmmo", fxType: "laser" },
+    HELLFIRE: { name: "HELLFIRE CANNON", color: "#e67e22", damage: 15, speed: 10, width: 24, height: 10, cooldown: 600, ammoType: "bossAmmo", fxType: "heavy" },
+    VOIDBARRAGE: { name: "VOID BARRAGE", color: "#9b59b6", damage: 8, speed: 15, width: 16, height: 6, cooldown: 200, ammoType: "bossAmmo", fxType: "void" },
+    RAILSLICK: { name: "HYPER RAIL-SLICK", color: "#2ecc71", damage: 25, speed: 25, width: 35, height: 4, cooldown: 800, ammoType: "bossAmmo", fxType: "beam" }
+};
+
+// --- SYSTEM GAME STATE ---
+let currentLevel = 1;
+
+let player = {
+    x: 100, y: 200, width: 24, height: 38, vx: 0, vy: 0, speed: 4,
+    health: 100, maxHealth: 100, lives: 3, score: 0,
+    grounded: false, facingLeft: false,
+    inventory: ["PISTOL"], currentWeaponIdx: 0,
+    blasterAmmo: 80, maxBlasterAmmo: 200,
+    plasmaAmmo: 0, maxPlasmaAmmo: 80,
+    chaingunAmmo: 0, maxChaingunAmmo: 120,
+    bossAmmo: 0, maxBossAmmo: 40,
+    walkCycle: 0, isWalking: false, lastShotTime: 0
+};
+
+let hudFaceTimer = 0, hudFaceDir = 0, camera = { x: 0, y: 0 }, keys = {};
+let bullets = [], enemyBullets = [], enemies = [], pickups = [], platforms = [], jumpPads = [], decor = [], mountains = [];
+let droppedWeapons = []; // Persistent custom dynamic weapon drops array
+let gameOver = false, gameWon = false, bestiaryOpen = false, spawnTimer = 0;
+let screenShake = 0, playerFlashTimer = 0, totalKills = 0;
+
+let spawnPool = [];
+let maxActiveEnemies = 6;
+let levelTotalKillsRequired = 0;
+let levelKillsCounter = 0;
+
+let levelBoss = null;
+let bossSpawned = false;
+let bossDefeated = false;
+
+function initLevelBudgets() {
+    maxActiveEnemies = 6 + Math.floor(currentLevel * 1.5);
+    bossSpawned = false;
+    bossDefeated = false;
+    levelBoss = null;
+    levelKillsCounter = 0;
+    droppedWeapons = [];
+    
+    let crabCount = 12 + currentLevel * 2;
+    let spitterCount = 8 + currentLevel * 2;
+    let martianCount = 5 + currentLevel * 2;
+    let zombieCount = 5 + currentLevel * 1;
+    let heavyCount = 2 + currentLevel * 1;
+    let drogCount = 3 + currentLevel * 1;
+
+    levelTotalKillsRequired = crabCount + spitterCount + martianCount + zombieCount + heavyCount + drogCount + 1;
+
+    spawnPool = [];
+    for(let i=0; i<crabCount; i++) spawnPool.push('crab');
+    for(let i=0; i<spitterCount; i++) spawnPool.push('spitter');
+    for(let i=0; i<martianCount; i++) spawnPool.push('martian');
+    for(let i=0; i<zombieCount; i++) spawnPool.push('zombie');
+    for(let i=0; i<heavyCount; i++) spawnPool.push('heavy_martian');
+    for(let i=0; i<drogCount; i++) spawnPool.push('drog');
+    
+    spawnPool.sort(() => Math.random() - 0.5);
+}
+
+function buildRandomLevelBoss() {
+    const prefixes = ["OBLIVION", "NEXUS", "KRONOS", "XENOMORPH", "MALICE", "CYBER", "SARGON", "VOID"];
+    const forms = ["ARCHON", "COLOSSUS", "TITAN", "STALKER", "BEHEMOTH", "FIEND", "WARMONGER"];
+    const weaponKeys = ["HELLFIRE", "VOIDBARRAGE", "RAILSLICK", "LCH9000"];
+    
+    let chosenWeaponKey = weaponKeys[Math.floor(Math.random() * weaponKeys.length)];
+    let bossWeapon = WEAPONS[chosenWeaponKey];
+    let bossName = prefixes[Math.floor(Math.random() * prefixes.length)] + " " + forms[Math.floor(Math.random() * forms.length)];
+    let bossHp = 60 + currentLevel * 25;
+
+    return {
+        name: bossName, x: WORLD_WIDTH - 450, y: GROUND_BASE_Y - 80, width: 64, height: 80,
+        health: bossHp, maxHealth: bossHp, vy: 0, vx: -1.2, jumpCooldown: 0, fireCooldown: 0,
+        weapon: bossWeapon, weaponKey: chosenWeaponKey, colorSeed: Math.random() * 360
+    };
+}
+
+function generateWorld() {
+    platforms = []; jumpPads = []; decor = []; mountains = []; enemies = []; pickups = []; droppedWeapons = [];
+    let mountainX = 0;
+    while (mountainX < WORLD_WIDTH + 800) {
+        let width = 500 + Math.random() * 300;
+        let height = 160 + Math.random() * 140;
+        mountains.push({ x: mountainX, width: width, height: height, colorPrimary: '#231126', colorSecondary: '#16081a' });
+        mountainX += width - 90;
+    }
+    for (let x = 0; x < 5200; x += 200) {
+        platforms.push({ x: x, y: GROUND_BASE_Y, width: 205, height: 60, type: 'ground' });
+        if (x > 400 && Math.random() > 0.35) {
+            let platY = 150 + Math.floor(Math.random() * 3) * 65;
+            let platW = 150 + Math.floor(Math.random() * 2) * 50;
+            platforms.push({ x: x, y: platY, width: platW, height: 20, type: 'metallic' });
+            if (Math.random() > 0.5) jumpPads.push({ x: x + platW / 2 - 14, y: GROUND_BASE_Y - 12, width: 28, height: 12 });
+        }
+        if (Math.random() > 0.25) {
+            let roll = Math.random();
+            let dType = roll > 0.65 ? 'flora' : (roll > 0.35 ? 'crystal_rock' : 'magma_rock');
+            decor.push({ type: dType, x: x + Math.random() * 120, y: GROUND_BASE_Y, width: 28, height: 32 });
+        }
+    }
+    for (let x = 5200; x <= WORLD_WIDTH; x += 200) {
+        platforms.push({ x: x, y: GROUND_BASE_Y, width: 220, height: 60, type: 'ground' });
+    }
+    initLevelBudgets();
+}
+
+// --- INPUT HANDLERS ---
+window.addEventListener('keydown', e => { 
+    if (e.code === 'KeyB' && !gameOver && !gameWon) { bestiaryOpen = !bestiaryOpen; return; }
+    keys[e.code] = true; 
+});
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+window.addEventListener('wheel', e => {
+    if (gameOver || gameWon || bestiaryOpen) return;
+    player.currentWeaponIdx = e.deltaY > 0 ? (player.currentWeaponIdx + 1) % player.inventory.length : (player.currentWeaponIdx - 1 + player.inventory.length) % player.inventory.length;
+});
+window.addEventListener('contextmenu', e => e.preventDefault());
+window.addEventListener('mousedown', e => {
+    if ((gameOver || gameWon) && e.button === 0) { resetGame(); return; }
+    if (gameOver || gameWon || bestiaryOpen) return;
+    if (e.button === 0) {
+        let now = Date.now();
+        let activeWep = WEAPONS[player.inventory[player.currentWeaponIdx]];
+        if (player[activeWep.ammoType] > 0 && now - player.lastShotTime >= activeWep.cooldown) {
+            player[activeWep.ammoType]--;
+            player.lastShotTime = now;
+            bullets.push({
+                x: player.facingLeft ? player.x - 12 : player.x + player.width + 12, y: player.y + 15,
+                vx: player.facingLeft ? -activeWep.speed : activeWep.speed, width: activeWep.width, height: activeWep.height,
+                color: activeWep.color, damage: activeWep.damage, facingLeft: player.facingLeft, fxType: activeWep.fxType
+            });
+        }
+    }
+    if (e.button === 2) {
+        let gate = { x: WORLD_WIDTH - 150, y: GROUND_BASE_Y - 95, width: 90, height: 95 };
+        if (checkCollision(player, gate) && bossDefeated && spawnPool.length === 0 && enemies.length === 0) {
+            currentLevel++;
+            generateWorld();
+            player.x = 100; player.y = 200;
+        }
+    }
+});
+
+function checkCollision(r1, r2) {
+    return r1.x < r2.x + r2.width && r1.x + r1.width > r2.x && r1.y < r2.y + r2.height && r1.y + r1.height > r2.y;
+}
+
+function spawnWaveLogic() {
+    if (player.x > 4950) {
+        if (!bossSpawned) {
+            levelBoss = buildRandomLevelBoss();
+            bossSpawned = true;
+        }
+        return; 
+    }
+    spawnTimer++;
+    if (spawnTimer % 75 === 0 && enemies.length < maxActiveEnemies && spawnPool.length > 0) {
+        let type = spawnPool.pop();
+        let sX = camera.x + canvas.width + 40;
+        let config = { type: type, x: sX, y: GROUND_BASE_Y - 26, width: 28, height: 28, vx: -1.6, vy: 0, health: 2, actionTimer: 0, walkCycle: 0, isWalking: true };
+        
+        if (type === 'spitter') { config.y = 70 + Math.random()*130; config.health = 2; config.hoverTimer = Math.random()*50; config.width = 32; config.height = 32; }
+        else if (type === 'martian') { config.health = 3; config.width = 26; config.height = 38; config.y = GROUND_BASE_Y - 38; config.holdsWeapon = "PLASMA"; }
+        else if (type === 'zombie') { config.health = 4; config.width = 24; config.height = 38; config.y = GROUND_BASE_Y - 38; config.facingLeft = true; config.holdsWeapon = "PISTOL"; }
+        else if (type === 'heavy_martian') { config.health = 9; config.width = 30; config.height = 44; config.y = GROUND_BASE_Y - 44; config.vx = -1.1; config.holdsWeapon = "LCH9000"; }
+        else if (type === 'drog') { config.health = 6; config.width = 34; config.height = 34; config.y = GROUND_BASE_Y - 34; config.vx = -2.8; }
+        
+        enemies.push(config);
+    }
+    
+    // Ambient High Quality Consumable Drops Engine
+    if (spawnTimer % 340 === 0) {
+        let typeRoll = Math.random();
+        let type = 'medkit';
+        if (typeRoll > 0.75) type = 'helmet';
+        else if (typeRoll > 0.50) type = 'blaster_ammo_box';
+        else if (typeRoll > 0.25) type = 'plasma_cells';
+        pickups.push({ type: type, x: camera.x + 150 + Math.random()*520, y: 40, width: 20, height: 20, vy: 2, grounded: false });
+    }
+}
+
+function resetGame() {
+    currentLevel = 1;
+    player.health = 100; player.lives = 3; player.score = 0; player.x = 100; player.y = 200;
+    player.blasterAmmo = 80; player.plasmaAmmo = 0; player.chaingunAmmo = 0; player.bossAmmo = 0;
+    player.inventory = ["PISTOL"]; player.currentWeaponIdx = 0;
+    bullets = []; enemyBullets = []; enemies = []; pickups = []; droppedWeapons = []; gameOver = false; gameWon = false; bestiaryOpen = false;
+    spawnTimer = 0; screenShake = 0; playerFlashTimer = 0; totalKills = 0;
+    generateWorld();
+}
+
+function update() {
+    if (gameOver || gameWon || bestiaryOpen) return;
+    if (screenShake > 0) screenShake -= 0.15;
+    if (playerFlashTimer > 0) playerFlashTimer--;
+
+    spawnWaveLogic();
+
+    player.isWalking = false;
+    if (keys['ArrowLeft'] || keys['KeyA']) { player.vx = -player.speed; player.facingLeft = true; player.isWalking = true; }
+    else if (keys['ArrowRight'] || keys['KeyD']) { player.vx = player.speed; player.facingLeft = false; player.isWalking = true; }
+    else { player.vx = 0; }
+    if (player.isWalking) player.walkCycle += 0.22;
+
+    if ((keys['ArrowUp'] || keys['KeyW']) && player.grounded) { player.vy = JUMP_FORCE; player.grounded = false; }
+    player.vy += GRAVITY; player.x += player.vx; player.y += player.vy;
+
+    if (player.x < 0) player.x = 0;
+    if (player.x + player.width > WORLD_WIDTH) player.x = WORLD_WIDTH - player.width;
+    camera.x = Math.max(0, Math.min(WORLD_WIDTH - canvas.width, player.x - canvas.width / 2));
+
+    player.grounded = false;
+    for (let plat of platforms) {
+        if (player.x + player.width > plat.x && player.x < plat.x + plat.width) {
+            if (player.y + player.height >= plat.y && player.y + player.height - player.vy <= plat.y) {
+                player.y = plat.y - player.height; player.vy = 0; player.grounded = true;
+            }
+        }
+    }
+    for (let pad of jumpPads) { if (checkCollision(player, pad)) { player.vy = JUMP_FORCE * 1.55; player.grounded = false; } }
+
+    for (let i = bullets.length - 1; i >= 0; i--) {
+        bullets[i].x += bullets[i].vx;
+        if (bullets[i].x < camera.x || bullets[i].x > camera.x + canvas.width) bullets.splice(i, 1);
+    }
+
+    for (let i = enemyBullets.length - 1; i >= 0; i--) {
+        enemyBullets[i].x += enemyBullets[i].vx;
+        if (enemyBullets[i].vy) enemyBullets[i].y += enemyBullets[i].vy;
+        if (checkCollision(enemyBullets[i], player)) {
+            player.health -= enemyBullets[i].damage || 10; screenShake = 4.0; playerFlashTimer = 6;
+            enemyBullets.splice(i, 1);
+            if (player.health <= 0) handlePlayerDeath();
+            continue;
+        }
+        if (enemyBullets[i].x < camera.x || enemyBullets[i].x > camera.x + canvas.width) enemyBullets.splice(i, 1);
+    }
+
+    for (let i = enemies.length - 1; i >= 0; i--) {
+        let e = enemies[i];
+        let dx = player.x - e.x;
+        
+        if (e.type !== 'zombie') e.vx = dx > 0 ? Math.abs(e.vx) : -Math.abs(e.vx);
+        e.x += e.vx;
+        e.walkCycle += 0.2;
+
+        // --- REASONABLE SHOOT HEIGHT LOGIC ENGINE ---
+        // Projectiles are accurately computed at e.y + e.height * 0.4 (Chest Height) so they map to the player perfectly.
+        if (e.type === 'spitter') {
+            e.hoverTimer += 0.08; e.y += Math.sin(e.hoverTimer) * 1.6;
+            if (Math.random() < 0.008) {
+                enemyBullets.push({ 
+                    x: e.x + e.width/2, y: e.y + e.height * 0.4, 
+                    vx: dx > 0 ? 4.5 : -4.5, vy: (player.y + player.height/2 - (e.y + e.height*0.4)) * 0.012, 
+                    width: 12, height: 12, damage: 8, color: '#ff3300', fxType: 'fireball' 
+                });
+            }
+        }
+        else if (e.type === 'zombie') {
+            e.facingLeft = dx < 0; e.vx = dx > 0 ? 1.5 : -1.5; e.actionTimer++;
+            if (e.actionTimer % 85 === 0 && Math.abs(dx) < 380) {
+                enemyBullets.push({ 
+                    x: e.facingLeft ? e.x - 6 : e.x + e.width + 6, y: e.y + e.height * 0.4, 
+                    vx: e.facingLeft ? -9 : 9, width: 9, height: 4, damage: 6, color: '#f1c40f', fxType: 'slug' 
+                });
+            }
+        }
+        else if (e.type === 'martian') {
+            e.actionTimer++;
+            if (e.actionTimer % 70 === 0 && Math.abs(dx) < 400) {
+                enemyBullets.push({
+                    x: dx > 0 ? e.x + e.width : e.x, y: e.y + e.height * 0.4,
+                    vx: dx > 0 ? 10 : -10, width: 14, height: 6, damage: 7, color: '#00ffff', fxType: 'disc'
+                });
+            }
+        }
+        else if (e.type === 'heavy_martian') {
+            e.actionTimer++;
+            if (e.actionTimer % 38 === 0 && Math.abs(dx) < 420) {
+                enemyBullets.push({ 
+                    x: dx > 0 ? e.x + e.width : e.x, y: e.y + e.height * 0.4, 
+                    vx: dx > 0 ? 12 : -12, width: 16, height: 5, damage: 8, color: '#e74c3c', fxType: 'laser' 
+                });
+            }
+        }
+        else if (e.type === 'drog') {
+            if (Math.abs(dx) < 220) e.vx = dx > 0 ? 4.2 : -4.2; 
+        }
+
+        if (checkCollision(player, e)) {
+            player.health -= e.type === 'drog' ? 25 : 20; screenShake = 5.0; playerFlashTimer = 8;
+            enemies.splice(i, 1); levelKillsCounter++; totalKills++;
+            if (player.health <= 0) handlePlayerDeath(); continue;
+        }
+
+        for (let j = bullets.length - 1; j >= 0; j--) {
+            if (checkCollision(bullets[j], e)) {
+                e.health -= bullets[j].damage; bullets.splice(j, 1);
+                if (e.health <= 0) {
+                    // --- DYNAMIC GUN DROPS CONFIGURATION ---
+                    if (e.holdsWeapon) {
+                        droppedWeapons.push({ type: e.holdsWeapon, x: e.x, y: GROUND_BASE_Y - 16, width: 26, height: 14 });
+                    }
+                    enemies.splice(i, 1); levelKillsCounter++; totalKills++; player.score += (e.type === 'heavy_martian' ? 35 : 15);
+                    break;
+                }
+            }
+        }
+    }
+
+    if (bossSpawned && levelBoss && levelBoss.health > 0) {
+        let bdx = player.x - levelBoss.x;
+        levelBoss.vx = bdx > 0 ? 1.4 : -1.4; levelBoss.x += levelBoss.vx;
+        levelBoss.vy += GRAVITY; levelBoss.y += levelBoss.vy;
+        if (levelBoss.y >= GROUND_BASE_Y - levelBoss.height) { levelBoss.y = GROUND_BASE_Y - levelBoss.height; levelBoss.vy = 0; }
+
+        if (levelBoss.jumpCooldown > 0) levelBoss.jumpCooldown--;
+        if (levelBoss.jumpCooldown === 0 && Math.random() < 0.015 && levelBoss.y === GROUND_BASE_Y - levelBoss.height) {
+            levelBoss.vy = -8.2; levelBoss.jumpCooldown = 180;
+        }
+
+        if (levelBoss.fireCooldown > 0) levelBoss.fireCooldown--;
+        if (levelBoss.fireCooldown === 0 && Math.abs(bdx) < 550) {
+            enemyBullets.push({
+                x: bdx > 0 ? levelBoss.x + levelBoss.width : levelBoss.x, y: levelBoss.y + levelBoss.height * 0.4,
+                vx: bdx > 0 ? levelBoss.weapon.speed : -levelBoss.weapon.speed, width: levelBoss.weapon.width, height: levelBoss.weapon.height,
+                damage: levelBoss.weapon.damage + 1, color: levelBoss.weapon.color, fxType: levelBoss.weapon.fxType
+            });
+            levelBoss.fireCooldown = levelBoss.weapon.cooldown * 0.75; 
+        }
+
+        for (let j = bullets.length - 1; j >= 0; j--) {
+            if (checkCollision(bullets[j], levelBoss)) {
+                levelBoss.health -= bullets[j].damage; bullets.splice(j, 1);
+                if (levelBoss.health <= 0) {
+                    bossDefeated = true; levelKillsCounter++; totalKills++; player.score += 150;
+                    droppedWeapons.push({ type: levelBoss.weaponKey, x: levelBoss.x, y: GROUND_BASE_Y - 18, width: 30, height: 16 });
+                }
+            }
+        }
+    }
+
+    // Process Persistently Dropped Weapon Inventory Collection
+    for (let i = droppedWeapons.length - 1; i >= 0; i--) {
+        if (checkCollision(player, droppedWeapons[i])) {
+            let dw = droppedWeapons[i];
+            if (!player.inventory.includes(dw.type)) player.inventory.push(dw.type);
+            let wSpec = WEAPONS[dw.type];
+            player[wSpec.ammoType] = Math.min(player['max' + wSpec.ammoType.charAt(0).toUpperCase() + wSpec.ammoType.slice(1)], player[wSpec.ammoType] + 45);
+            player.currentWeaponIdx = player.inventory.indexOf(dw.type);
+            droppedWeapons.splice(i, 1);
+        }
+    }
+
+    for (let i = pickups.length - 1; i >= 0; i--) {
+        let p = pickups[i];
+        if (!p.grounded) { p.y += p.vy; if (p.y >= GROUND_BASE_Y - p.height) { p.y = GROUND_BASE_Y - p.height; p.grounded = true; } }
+        if (checkCollision(player, p)) {
+            if (p.type === 'helmet') player.lives++;
+            if (p.type === 'medkit') player.health = Math.min(player.maxHealth, player.health + 30);
+            if (p.type === 'blaster_ammo_box') player.blasterAmmo = Math.min(player.maxBlasterAmmo, player.blasterAmmo + 50);
+            if (p.type === 'plasma_cells') player.plasmaAmmo = Math.min(player.maxPlasmaAmmo, player.plasmaAmmo + 30);
+            pickups.splice(i, 1);
+        }
+    }
+
+    hudFaceTimer++; if (hudFaceTimer % 80 === 0) hudFaceDir = Math.random() > 0.66 ? 1 : (Math.random() > 0.33 ? -1 : 0);
+}
+
+function handlePlayerDeath() {
+    player.lives--;
+    if (player.lives > 0) { player.health = 100; player.x = Math.max(100, player.x - 250); }
+    else { gameOver = true; }
+}
+
+// --- PROJECTILE COMPONENT ENGINE ---
+function drawDetailedProjectile(ctx, b) {
+    ctx.save();
+    if (b.fxType === 'slug') {
+        ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, b.width, b.height);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(b.vx > 0 ? b.x + b.width - 3 : b.x, b.y + 1, 3, b.height - 2);
+    } else if (b.fxType === 'disc') {
+        ctx.fillStyle = b.color; ctx.beginPath(); ctx.ellipse(b.x + b.width/2, b.y + b.height/2, b.width/2, b.height/2, 0, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(b.x + b.width/2 - 2, b.y + 1, 4, b.height - 2);
+    } else if (b.fxType === 'laser') {
+        ctx.strokeStyle = b.color; ctx.lineWidth = b.height; ctx.beginPath(); ctx.moveTo(b.x, b.y + b.height/2); ctx.lineTo(b.x + b.width, b.y + b.height/2); ctx.stroke();
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+    } else if (b.fxType === 'fireball') {
+        ctx.fillStyle = '#ff4757'; ctx.beginPath(); ctx.arc(b.x + 6, b.y + 6, 7, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#ffa502'; ctx.beginPath(); ctx.arc(b.x + 6, b.y + 6, 4, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(b.x+4, b.y+4, 3, 3);
+    } else {
+        ctx.fillStyle = b.color; ctx.fillRect(b.x, b.y, b.width, b.height);
+    }
+    ctx.restore();
+}
+
+// --- PIZZA-INFUSED ENTITY SPRITE ENGINE ---
+function drawDetailedAstronaut(ctx, p, isZombie=false) {
+    ctx.save();
+    let legOffset = Math.sin(p.walkCycle) * 5;
+    ctx.fillStyle = isZombie ? '#2f4333' : '#dcdde1'; ctx.fillRect(p.x, p.y + 4, p.width, p.height - 12);
+    ctx.fillStyle = isZombie ? '#1c2b20' : '#7f8c8d';
+    let bpX = p.facingLeft ? p.x + p.width - 4 : p.x - 4;
+    ctx.fillRect(bpX, p.y + 8, 8, 20);
+
+    // Tech panel detailing
+    ctx.fillStyle = isZombie ? '#3b5440' : '#f5f6fa'; ctx.fillRect(p.x + 2, p.y + 6, p.width - 4, p.height - 16);
+    ctx.fillStyle = isZombie ? '#782222' : '#e74c3c'; ctx.fillRect(p.x + 4, p.y + 12, p.width - 8, 3);
+    ctx.fillStyle = '#2c3e50'; ctx.fillRect(p.x + 8, p.y + 20, p.width - 16, 4);
+
+    ctx.fillStyle = isZombie ? '#19261d' : '#2f3640'; 
+    if (p.isWalking && p.grounded) {
+        ctx.fillRect(p.x + 2, p.y + p.height - 8 + legOffset, 7, 8);
+        ctx.fillRect(p.x + p.width - 9, p.y + p.height - 8 - legOffset, 7, 8);
+    } else {
+        ctx.fillRect(p.x + 2, p.y + p.height - 8, 7, 8);
+        ctx.fillRect(p.x + p.width - 9, p.y + p.height - 8, 7, 8);
+    }
+
+    ctx.fillStyle = isZombie ? '#3b5440' : '#f5f6fa'; ctx.beginPath(); ctx.arc(p.x + p.width / 2, p.y + 6, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#2c3e50';
+    let vx = p.facingLeft ? p.x + 2 : p.x + p.width - 12;
+    ctx.fillRect(vx, p.y, 10, 8);
+    ctx.fillStyle = isZombie ? '#ff3333' : '#00a8ff'; ctx.fillRect(vx + 2, p.y + 2, 6, 4);
+
+    // Active Firearm Display
+    ctx.fillStyle = '#2f3542';
+    if (p.facingLeft) {
+        ctx.fillRect(p.x - 8, p.y + 16, 10, 4); ctx.fillStyle = "#1e272e"; ctx.fillRect(p.x - 2, p.y + 18, 4, 7);   
+    } else {
+        ctx.fillRect(p.x + p.width - 2, p.y + 16, 10, 4); ctx.fillStyle = "#1e272e"; ctx.fillRect(p.x + p.width - 2, p.y + 18, 4, 7);
+    }
+    ctx.restore();
+}
+
+function drawDetailedCrab(ctx, e) {
+    ctx.save();
+    let pulse = Math.sin(spawnTimer * 0.1) * 2;
+    ctx.fillStyle = '#c0392b'; ctx.fillRect(e.x + 2, e.y + 4, e.width - 4, e.height - 8);
+    ctx.fillStyle = '#e67e22'; ctx.fillRect(e.x + 5, e.y + 6, e.width - 10, e.height - 12);
+    
+    // Armored spikes
+    ctx.fillStyle = '#d35400';
+    ctx.fillRect(e.x + 4, e.y, 3, 4);
+    ctx.fillRect(e.x + e.width - 7, e.y, 3, 4);
+
+    ctx.fillStyle = '#ff0055'; 
+    ctx.fillRect(e.x + 5, e.y + 6, 4, 3);
+    ctx.fillRect(e.x + e.width - 9, e.y + 6, 4, 3);
+
+    ctx.strokeStyle = '#d35400'; ctx.lineWidth = 3; ctx.beginPath();
+    ctx.moveTo(e.x + 6, e.y + 12); ctx.lineTo(e.x - 2, e.y + e.height + pulse);
+    ctx.moveTo(e.x + e.width - 6, e.y + 12); ctx.lineTo(e.x + e.width + 2, e.y + e.height - pulse);
+    ctx.stroke();
+    ctx.restore();
+}
+
+function drawSpitterCacodemon(ctx, e) {
+    ctx.save();
+    let rot = (spawnTimer * 0.04) % (Math.PI * 2);
+    ctx.translate(e.x + e.width/2, e.y + e.height/2);
+    
+    // Outer gas ring plates
+    ctx.rotate(rot);
+    ctx.fillStyle = '#4a126d';
+    for(let i=0; i<4; i++) {
+        ctx.rotate(Math.PI / 2);
+        ctx.fillRect(-e.width/2, -4, 6, 8);
+    }
+    
+    // Core organic flesh body
+    ctx.fillStyle = '#6c2296'; ctx.beginPath(); ctx.arc(0, 0, e.width/2 - 2, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#8a3cb3'; ctx.beginPath(); ctx.arc(0, 0, e.width/3, 0, Math.PI*2); ctx.fill();
+    
+    // Tracking central bio-lens optics
+    ctx.fillStyle = '#111'; ctx.beginPath(); ctx.arc(0, -2, 5, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#00ff66'; ctx.fillRect(-2, -4, 4, 4);
+    ctx.restore();
+}
+
+function drawDetailedMartian(ctx, e, isHeavy=false) {
+    ctx.save();
+    let leg = Math.sin(e.walkCycle) * 4;
+    
+    // Pauldrons/Armor configurations
+    ctx.fillStyle = isHeavy ? '#1e272e' : '#1b522e'; ctx.fillRect(e.x, e.y + 4, e.width, 8);
+    ctx.fillStyle = isHeavy ? '#2c3e50' : '#20753d'; ctx.fillRect(e.x + 2, e.y + 6, e.width - 4, e.height - 14);
+    ctx.fillStyle = isHeavy ? '#34495e' : '#348f50'; ctx.fillRect(e.x + 4, e.y + 10, e.width - 8, e.height - 22);
+
+    // Dynamic warning status strips
+    ctx.fillStyle = isHeavy ? '#e74c3c' : '#f1c40f'; ctx.fillRect(e.x + 6, e.y + 14, e.width - 12, 3);
+
+    ctx.fillStyle = isHeavy ? '#16a085' : '#52b776'; ctx.fillRect(e.x + 5, e.y, e.width - 10, 7);
+    ctx.fillStyle = isHeavy ? '#ff4757' : '#fffb00'; 
+    ctx.fillRect(e.x + 7, e.y + 2, 3, 3); ctx.fillRect(e.x + e.width - 10, e.y + 2, 3, 3);
+
+    // Cybernetic lower chassis animations
+    ctx.fillStyle = '#2f3542';
+    ctx.fillRect(e.x + 4, e.y + e.height - 8 + leg, 6, 8);
+    ctx.fillRect(e.x + e.width - 10, e.y + e.height - 8 - leg, 6, 8);
+
+    // Heavy tactical weapons mount display layout
+    ctx.fillStyle = isHeavy ? '#c0392b' : '#00b894';
+    let gunW = isHeavy ? 18 : 12; let gunH = isHeavy ? 7 : 5;
+    if (e.vx > 0) ctx.fillRect(e.x + e.width - 3, e.y + 14, gunW, gunH);
+    else ctx.fillRect(e.x - gunW + 3, e.y + 14, gunW, gunH);
+    ctx.restore();
+}
+
+function drawDetailedDrog(ctx, e) {
+    ctx.save();
+    let leg = Math.sin(e.walkCycle) * 5;
+    ctx.fillStyle = '#b89665'; ctx.fillRect(e.x, e.y + 4, e.width, e.height - 10);
+    ctx.fillStyle = '#9e7b4c'; ctx.fillRect(e.x + 4, e.y + 8, e.width - 8, e.height - 18);
+    
+    // Spines along backbone
+    ctx.fillStyle = '#dcdde1';
+    ctx.fillRect(e.x + 6, e.y + 2, 3, 4);
+    ctx.fillRect(e.x + e.width - 9, e.y + 2, 3, 4);
+
+    ctx.fillStyle = '#7f633c';
+    ctx.fillRect(e.x + 2, e.y + e.height - 6 + leg, 9, 6);
+    ctx.fillRect(e.x + e.width - 11, e.y + e.height - 6 - leg, 9, 6);
+
+    ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(e.x + e.width/2, e.y + 12, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ff0000'; ctx.beginPath(); ctx.arc(e.x + e.width/2, e.y + 12, 4, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+}
+
+function drawProceduralBoss(ctx, b) {
+    ctx.save();
+    ctx.fillStyle = 'hsl(' + b.colorSeed + ', 85%, 30%)'; ctx.fillRect(b.x, b.y, b.width, b.height);
+    ctx.fillStyle = 'hsl(' + (b.colorSeed + 45) + ', 90%, 45%)'; ctx.fillRect(b.x + 6, b.y + 8, b.width - 12, b.height - 24);
+    
+    // Plate shielding rivets
+    ctx.fillStyle = '#111';
+    for(let by = 12; by < b.height - 12; by += 16) {
+        ctx.fillRect(b.x + 2, b.y + by, 3, 3);
+        ctx.fillRect(b.x + b.width - 5, b.y + by, 3, 3);
+    }
+    
+    ctx.fillRect(b.x + 12, b.y + 12, b.width - 24, 16);
+    ctx.fillStyle = b.weapon.color; ctx.fillRect(b.x + 16, b.y + 16, b.width - 32, 8);
+
+    ctx.fillStyle = '#2f3542';
+    let gunX = b.vx > 0 ? b.x + b.width - 4 : b.x - 24;
+    ctx.fillRect(gunX, b.y + 28, 28, 14);
+    ctx.restore();
+}
+
+// --- DYNAMIC INFRASTRUCTURE ARCHITECTURE ---
+function drawDetailedPlatform(ctx, plat) {
+    ctx.save();
+    if (plat.type === 'ground') {
+        // Core bedrock base texture fill
+        ctx.fillStyle = '#2c1414'; ctx.fillRect(plat.x, plat.y, plat.width, plat.height);
+        ctx.fillStyle = '#1e0c0c'; ctx.fillRect(plat.x, plat.y + 14, plat.width, plat.height - 14);
+        
+        // Mars Base Industrial Elements: Embedded pipelines & vents
+        ctx.fillStyle = '#4b535e'; ctx.fillRect(plat.x, plat.y + 4, plat.width, 6);
+        ctx.fillStyle = '#2d3238'; ctx.fillRect(plat.x, plat.y + 10, plat.width, 2);
+        
+        // Metallic structural framing rivets
+        ctx.fillStyle = '#788496';
+        for(let ix = 12; ix < plat.width; ix += 40) {
+            ctx.fillRect(plat.x + ix, plat.y + 5, 4, 4);
+            // Vent grating detailing panels
+            ctx.fillStyle = '#111'; ctx.fillRect(plat.x + ix + 12, plat.y + 18, 14, 18);
+            ctx.fillStyle = '#95a5a6'; ctx.fillRect(plat.x + ix + 14, plat.y + 20, 2, 14);
+            ctx.fillRect(plat.x + ix + 20, plat.y + 20, 2, 14);
+        }
+
+        // Internal geothermal glowing veins
+        ctx.fillStyle = '#e67e22';
+        for (let ix = 0; ix < plat.width; ix += 45) {
+            if ((plat.x + ix) % 2 === 0) {
+                ctx.fillRect(plat.x + ix, plat.y, 8, 4);
+                ctx.fillStyle = '#ff3300'; ctx.fillRect(plat.x + ix + 3, plat.y, 2, 2);
+            }
+        }
+    } else if (plat.type === 'metallic') {
+        // Structural Iron Scaffold Frame Dropdown system logic links
+        ctx.strokeStyle = '#34495e'; ctx.lineWidth = 5; ctx.beginPath();
+        ctx.moveTo(plat.x + 16, plat.y + plat.height); ctx.lineTo(plat.x + 16, GROUND_BASE_Y);
+        ctx.moveTo(plat.x + plat.width - 16, plat.y + plat.height); ctx.lineTo(plat.x + plat.width - 16, GROUND_BASE_Y);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#1e272e'; ctx.lineWidth = 2; ctx.beginPath();
+        for (let sy = plat.y + plat.height; sy < GROUND_BASE_Y; sy += 24) {
+            ctx.moveTo(plat.x + 16, sy); ctx.lineTo(plat.x + plat.width - 16, Math.min(GROUND_BASE_Y, sy + 24));
+        }
+        ctx.stroke();
+
+        // Top base plate asset arrays
+        ctx.fillStyle = '#95a5a6'; ctx.fillRect(plat.x, plat.y, plat.width, plat.height);
+        ctx.fillStyle = '#7f8c8d'; ctx.fillRect(plat.x, plat.y + 5, plat.width, plat.height - 5);
+
+        // Security Hazard Stripings configuration block
+        ctx.fillStyle = '#d35400';
+        for(let wx = 0; wx < plat.width; wx += 14) {
+            ctx.fillRect(plat.x + wx, plat.y, 5, 5);
+        }
+        ctx.fillStyle = '#ecf0f1';
+        for(let rx = 12; rx < plat.width; rx += 28) {
+            ctx.fillRect(plat.x + rx, plat.y + 11, 3, 3);
+        }
+    }
+    ctx.restore();
+}
+
+function draw() {
+    let shakeX = (Math.random() - 0.5) * screenShake;
+    let shakeY = (Math.random() - 0.5) * screenShake;
+
+    ctx.fillStyle = '#0a030f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.save(); ctx.translate(shakeX, shakeY);
+    ctx.save(); ctx.translate(-camera.x * 0.18, 0);
+    for (let m of mountains) {
+        ctx.fillStyle = m.colorPrimary; ctx.beginPath(); ctx.moveTo(m.x, GROUND_BASE_Y); ctx.lineTo(m.x + m.width/2, GROUND_BASE_Y - m.height); ctx.lineTo(m.x + m.width, GROUND_BASE_Y); ctx.fill();
+        ctx.fillStyle = m.colorSecondary; ctx.beginPath(); ctx.moveTo(m.x + m.width/2, GROUND_BASE_Y - m.height); ctx.lineTo(m.x + m.width*0.72, GROUND_BASE_Y); ctx.lineTo(m.x + m.width, GROUND_BASE_Y); ctx.fill();
+    }
+    ctx.restore();
+
+    ctx.save(); ctx.translate(-camera.x, 0);
+
+    for (let plat of platforms) drawDetailedPlatform(ctx, plat);
+
+    for (let d of decor) {
+        if (d.type === 'crystal_rock') {
+            ctx.fillStyle = '#1b4f72'; ctx.fillRect(d.x, d.y - d.height, d.width, d.height);
+            ctx.fillStyle = '#2874a6'; ctx.fillRect(d.x + 4, d.y - d.height, d.width - 8, 5);
+            ctx.fillStyle = '#5499c7'; ctx.fillRect(d.x + 8, d.y - d.height + 2, 3, d.height - 6);
+        } else if (d.type === 'magma_rock') {
+            ctx.fillStyle = '#641e16'; ctx.fillRect(d.x, d.y - d.height, d.width, d.height);
+            ctx.fillStyle = '#a93226'; ctx.fillRect(d.x + 3, d.y - d.height + 3, d.width - 6, d.height - 3);
+            ctx.fillStyle = '#ff7675'; ctx.fillRect(d.x + d.width/2 - 2, d.y - d.height + 6, 4, d.height - 10);
+        } else {
+            ctx.fillStyle = '#27ae60'; ctx.fillRect(d.x + 12, d.y - d.height, 5, d.height);
+            ctx.fillStyle = '#2ecc71'; ctx.fillRect(d.x + 8, d.y - d.height + 4, 3, 6);
+        }
+    }
+    for (let pad of jumpPads) { 
+        ctx.fillStyle = '#2c3e50'; ctx.fillRect(pad.x, pad.y, pad.width, pad.height); 
+        ctx.fillStyle = '#e74c3c'; ctx.fillRect(pad.x+4, pad.y, pad.width-8, 5); 
+        ctx.fillStyle = '#fff'; ctx.fillRect(pad.x+8, pad.y+1, pad.width-16, 2);
+    }
+    
+    // --- HIGH FIDELITY ARSENAL & DROP ITEM RENDERING PIPELINE ---
+    for (let p of pickups) {
+        ctx.save();
+        if (p.type === 'medkit') { 
+            ctx.fillStyle = '#dcdde1'; ctx.fillRect(p.x, p.y, p.width, p.height); 
+            ctx.fillStyle = '#c0392b'; ctx.fillRect(p.x + p.width/2 - 3, p.y + 3, 6, p.height - 6); ctx.fillRect(p.x + 3, p.y + p.height/2 - 3, p.width - 6, 6); 
+        } else if (p.type === 'helmet') {
+            ctx.fillStyle = '#f5f6fa'; ctx.beginPath(); ctx.arc(p.x + p.width/2, p.y + p.height/2, p.width/2, 0, Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#2f3640'; ctx.fillRect(p.x + p.width/2 - 2, p.y + p.height/2 - 5, 6, 5);
+            ctx.strokeStyle = '#7f8c8d'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(p.x + 2, p.y + p.height - 4); ctx.lineTo(p.x + p.width - 2, p.y + p.height - 4); ctx.stroke();
+        } else if (p.type === 'blaster_ammo_box') {
+            ctx.fillStyle = '#f1c40f'; ctx.fillRect(p.x, p.y, p.width, p.height);
+            ctx.fillStyle = '#2c3e50'; ctx.fillRect(p.x + 4, p.y + 4, p.width - 8, p.height - 8);
+            ctx.fillStyle = '#f1c40f'; ctx.fillRect(p.x + p.width/2 - 2, p.y + 6, 4, p.height - 12);
+        } else if (p.type === 'plasma_cells') {
+            ctx.fillStyle = '#00ffff'; ctx.fillRect(p.x, p.y, p.width, p.height);
+            ctx.fillStyle = '#111'; ctx.fillRect(p.x + 3, p.y + 3, p.width - 6, p.height - 6);
+            ctx.fillStyle = '#00ffff'; ctx.fillRect(p.x + 6, p.y + 5, 2, p.height - 10); ctx.fillRect(p.x + 12, p.y + 5, 2, p.height - 10);
+        }
+        ctx.restore();
+    }
+
+    // Persistent Weapon Loot Graphic Rendering Engine
+    for (let dw of droppedWeapons) {
+        ctx.save();
+        ctx.fillStyle = WEAPONS[dw.type].color; ctx.fillRect(dw.x, dw.y, dw.width, dw.height);
+        ctx.fillStyle = '#111'; ctx.fillRect(dw.x + 2, dw.y + dw.height - 4, dw.width - 4, 2);
+        ctx.fillStyle = '#fff'; ctx.font = '8px monospace'; ctx.fillText("GET " + WEAPONS[dw.type].name, dw.x - 14, dw.y - 6);
+        ctx.restore();
+    }
+
+    for (let b of bullets) drawDetailedProjectile(ctx, b);
+    for (let eb of enemyBullets) drawDetailedProjectile(ctx, eb);
+    
+    for (let e of enemies) {
+        if (e.type === 'crab') drawDetailedCrab(ctx, e);
+        else if (e.type === 'spitter') drawSpitterCacodemon(ctx, e);
+        else if (e.type === 'martian') drawDetailedMartian(ctx, e, false);
+        else if (e.type === 'heavy_martian') drawDetailedMartian(ctx, e, true);
+        else if (e.type === 'zombie') drawDetailedAstronaut(ctx, e, true);
+        else if (e.type === 'drog') drawDetailedDrog(ctx, e);
+    }
+
+    if (bossSpawned && levelBoss && levelBoss.health > 0) drawProceduralBoss(ctx, levelBoss);
+
+    // High Quality Exit Airlock Node Core Graphics
+    ctx.fillStyle = '#34495e'; ctx.fillRect(WORLD_WIDTH - 170, GROUND_BASE_Y - 135, 155, 135);
+    ctx.fillStyle = '#2c3e50'; ctx.fillRect(WORLD_WIDTH - 160, GROUND_BASE_Y - 125, 135, 125);
+    if (bossDefeated && spawnPool.length === 0 && enemies.length === 0) {
+        ctx.fillStyle = '#2ecc71'; ctx.fillRect(WORLD_WIDTH - 135, GROUND_BASE_Y - 90, 70, 90);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 10px monospace'; ctx.fillText("READY", WORLD_WIDTH - 122, GROUND_BASE_Y - 50);
+        ctx.font = '8px monospace'; ctx.fillText("R-CLICK", WORLD_WIDTH - 124, GROUND_BASE_Y - 35);
+    } else {
+        ctx.fillStyle = '#c0392b'; ctx.fillRect(WORLD_WIDTH - 135, GROUND_BASE_Y - 90, 70, 90);
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 9px monospace'; ctx.fillText("LOCKED", WORLD_WIDTH - 124, GROUND_BASE_Y - 48);
+    }
+
+    if (!playerFlashTimer || playerFlashTimer % 2 === 0) drawDetailedAstronaut(ctx, player, false);
+
+    ctx.restore();
+    ctx.restore(); 
+
+    // --- HUD GRAPHICS RENDERING SYSTEM ---
+    let hudTopY = canvas.height - 60;
+    ctx.fillStyle = '#11141a'; ctx.fillRect(0, hudTopY, canvas.width, 60);
+    ctx.strokeStyle = '#2c3e50'; ctx.lineWidth = 3; ctx.strokeRect(0, hudTopY, canvas.width, 60);
+
+    ctx.font = 'bold 11px monospace'; ctx.fillStyle = '#7f8c8d'; ctx.fillText("AMMO", 25, hudTopY + 18);
+    ctx.fillStyle = '#f1c40f'; ctx.font = 'bold 24px monospace';
+    let curWeapon = WEAPONS[player.inventory[player.currentWeaponIdx]];
+    ctx.fillText(String(player[curWeapon.ammoType]).padStart(3, '0'), 20, hudTopY + 44);
+
+    ctx.font = 'bold 11px monospace'; ctx.fillStyle = '#7f8c8d'; ctx.fillText("HEALTH", 130, hudTopY + 18);
+    ctx.fillStyle = '#c0392b'; ctx.font = 'bold 24px monospace'; ctx.fillText(`${Math.max(0, player.health)}%`, 120, hudTopY + 44);
+
+    let fx = canvas.width / 2;
+    ctx.fillStyle = '#2c3e50'; ctx.beginPath(); ctx.arc(fx, hudTopY + 30, 24, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ecf0f1'; ctx.beginPath(); ctx.arc(fx, hudTopY + 30, 18, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#3498db'; ctx.fillRect(fx - 12, hudTopY + 22, 24, 12);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(fx - 6 + hudFaceDir, hudTopY + 26, 3, 3); ctx.fillRect(fx + 3 + hudFaceDir, hudTopY + 26, 3, 3);
+
+    ctx.fillStyle = '#7f8c8d'; ctx.font = 'bold 11px monospace'; ctx.fillText("WEAPON SELECTION", 480, hudTopY + 18);
+    ctx.fillStyle = curWeapon.color; ctx.font = 'bold 14px monospace'; ctx.fillText(`[ ${curWeapon.name} ]`, 475, hudTopY + 40);
+
+    ctx.fillStyle = '#7f8c8d'; ctx.font = 'bold 11px monospace'; ctx.fillText("SURFACE", 700, hudTopY + 18);
+    ctx.fillStyle = '#2ecc71'; ctx.font = 'bold 24px monospace'; ctx.fillText(String(currentLevel), 705, hudTopY + 44);
+    ctx.font = '8px monospace'; ctx.fillStyle = '#57606f'; ctx.fillText("[B] DATA", 750, hudTopY + 54);
+
+    // --- DATA MODULE SYSTEM OVERLAY ---
+    if (bestiaryOpen) {
+        ctx.fillStyle = 'rgba(10, 3, 16, 0.98)'; ctx.fillRect(50, 40, canvas.width - 100, canvas.height - 140);
+        ctx.strokeStyle = '#e74c3c'; ctx.lineWidth = 2; ctx.strokeRect(50, 40, canvas.width - 100, canvas.height - 140);
+
+        ctx.fillStyle = '#e74c3c'; ctx.font = 'bold 18px monospace'; ctx.fillText("MARS SYSTEM CORE DATA INTERFACE TERMINAL", 70, 75);
+        ctx.fillStyle = '#7f8c8d'; ctx.font = '10px monospace'; ctx.fillText("PRESS [B] COMMAND VALUE TO RESUME MISSION SIMULATION", 70, 95);
+        
+        let logs = [
+            { n: "1. CRAB SPRAWLER", d: "HP 2 | Standard localized ground crawler mechanics." },
+            { n: "2. PURPLE FLY SPITTER", d: "HP 2 | Organic hover drive. Discharges chemical energy clusters." },
+            { n: "3. MARTIAN SOLDIER", d: "HP 3 | Ground tactical units. Drops custom PLASMA weapons." },
+            { n: "4. ZOMBIE INFILTRATOR", d: "HP 4 | Reanimated astronaut assets utilizing high-precision sidearms." },
+            { n: "5. ELITE HEAVY MARTIAN", d: "HP 9 | Highly armored units deploying the heavy LCH-9000 chaingun." },
+            { n: "6. DROG CHARGER", d: "HP 6 | Tan cyclopean beasts that accelerate via direct target collision line." }
+        ];
+        for(let i=0; i<logs.length; i++) {
+            ctx.fillStyle = '#f1c40f'; ctx.font = 'bold 12px monospace'; ctx.fillText(logs[i].n, 80, 135 + i*42);
+            ctx.fillStyle = '#ffffff'; ctx.font = '11px monospace'; ctx.fillText(logs[i].d, 80, 150 + i*42);
+        }
+    }
+
+    if (bossSpawned && levelBoss && levelBoss.health > 0) {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(canvas.width/2 - 150, 10, 300, 34);
+        ctx.fillStyle = '#ff4757'; ctx.font = 'bold 11px monospace'; ctx.fillText("ALERT: " + levelBoss.name, canvas.width/2 - 135, 22);
+        ctx.fillStyle = '#2f3542'; ctx.fillRect(canvas.width/2 - 135, 28, 270, 5);
+        ctx.fillStyle = '#ff4757'; ctx.fillRect(canvas.width/2 - 135, 28, 270 * (levelBoss.health / levelBoss.maxHealth), 5);
+    }
+
+    if (gameOver) {
+        ctx.fillStyle = 'rgba(8, 2, 2, 0.98)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#c0392b'; ctx.font = 'bold 44px monospace'; ctx.textAlign = 'center'; ctx.fillText("SUIT INTEGRITY EXHAUSTED", canvas.width / 2, canvas.height / 2 - 10);
+        ctx.fillStyle = '#7f8c8d'; ctx.font = '14px monospace'; ctx.fillText("LEFT CLICK MOUSE TO RE-INITIALIZE SIMULATION MATRIX", canvas.width / 2, canvas.height / 2 + 40);
+        ctx.textAlign = 'start';
+    }
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+generateWorld();
+loop();
+</script>
+
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "name": "mars-arcade-game",
+  "version": "1.0.0",
+  "description": "Retro Mars platformer",
+  "main": "server.js",
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
